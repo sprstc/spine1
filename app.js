@@ -623,9 +623,10 @@ class RehabApp {
   cacheDom() {
     const $ = (id) => document.getElementById(id);
     this.dom = {
-      svgStage: $('exercise-svg'),
+      svgStage: $('exercise-stage'),
       refCard: $('ref-image-wrap'),
       refImg: $('ref-image'),
+      toggleHudBtn: $('btn-toggle-hud'),
       toggleViewBtn: $('btn-toggle-view'),
       modeFullBtn: $('mode-full'),
       modeResetBtn: $('mode-reset'),
@@ -976,6 +977,7 @@ class RehabApp {
       const step = this.currentStep;
       return {
         exerciseId: step.exerciseId,
+        running: this.running,
         phase: this.running ? step.phase : (step.phase === 'work' ? 'prep' : step.phase),
         elapsedInStep: this.stepElapsed,
         stepDuration: step.duration,
@@ -1008,12 +1010,19 @@ class RehabApp {
       this.rebuildWorkout(null, false);
     });
 
+    this.dom.toggleHudBtn.addEventListener('click', () => {
+      const next = !this.animator.showHud;
+      this.animator.setHudVisible(next);
+      this.dom.toggleHudBtn.textContent = next ? '🎯 Linie osi: WŁ.' : '🎯 Linie osi: WYŁ.';
+      this.dom.toggleHudBtn.classList.toggle('is-off', !next);
+    });
+
     this.dom.toggleViewBtn.addEventListener('click', () => {
       this.viewMode = this.viewMode === 'anim' ? 'ref' : 'anim';
       const showRef = this.viewMode === 'ref';
       this.dom.svgStage.style.display = showRef ? 'none' : 'block';
       this.dom.refCard.style.display = showRef ? 'flex' : 'none';
-      this.dom.toggleViewBtn.textContent = showRef ? '🎬 Pokaż animację na żywo' : '🖼️ Plansza ✓ / ✗ z manualu';
+      this.dom.toggleViewBtn.textContent = showRef ? '🎬 Animacja studyjna' : '🖼️ Plansza ✓ / ✗ z manualu';
     });
 
     this.dom.btnSound.addEventListener('click', () => {
