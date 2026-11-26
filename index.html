@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kręgosłup Faza 1 — Trener Stabilizacji i Odciążenia</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230D9488'/%3E%3Cpath d='M32 14 C26 22 38 30 32 38 C28 44 34 50 32 52' fill='none' stroke='white' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">F1</div>
+      <div>
+        <h1>Trener Kręgosłupa — Faza 1</h1>
+        <p>Neutralna stabilizacja, mobilność i bezpieczne odciążenie lędźwi</p>
+      </div>
+    </div>
+
+    <div class="mode-switch" role="tablist" aria-label="Tryb treningu">
+      <button id="mode-full" class="mode-btn active" type="button">Pełna Faza 1 (~22 min)</button>
+      <button id="mode-reset" class="mode-btn" type="button">Szybki reset (~11 min)</button>
+    </div>
+
+    <div class="top-actions">
+      <button id="btn-sound" class="chip-btn" type="button">🔔 Dźwięk</button>
+      <button id="btn-voice" class="chip-btn" type="button">🗣️ Lektor PL</button>
+      <button id="btn-settings" class="chip-btn" type="button">⚙️ Ustawienia</button>
+      <button id="btn-theme" class="chip-btn" type="button">🌙 Ciemny</button>
+      <button id="btn-pain" class="chip-btn danger-chip" type="button">⚠️ Czuję ból</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Lewa / Główna kolumna: Scena animacji + Timer + Wskazówki -->
+    <section class="card">
+      <div class="overall-bar-wrap">
+        <div class="overall-meta">
+          <span id="overall-progress-text">Krok 1 z 1</span>
+          <span id="overall-remaining-text">Pozostało 0:00</span>
+        </div>
+        <div class="overall-track">
+          <div id="overall-progress-fill" class="overall-fill"></div>
+        </div>
+      </div>
+
+      <div class="stage-header">
+        <div>
+          <span id="ex-category" class="ex-badge">1/7 • Dekompresja</span>
+          <h2 id="ex-title">Pozycja 90/90 + oddech 360°</h2>
+        </div>
+        <button id="btn-toggle-view" class="chip-btn" type="button">🖼️ Plansza ✓ / ✗ z manualu</button>
+      </div>
+
+      <div class="stage-canvas">
+        <svg id="exercise-svg" viewBox="0 0 680 360" role="img" aria-label="Animacja aktualnego ćwiczenia"></svg>
+        <div id="ref-image-wrap" class="ref-image-wrap">
+          <img id="ref-image" src="assets/01_90_90.jpg" alt="Ilustracja referencyjna ćwiczenia" />
+        </div>
+      </div>
+
+      <div class="control-deck">
+        <div class="timer-ring-box">
+          <svg viewBox="0 0 144 144">
+            <circle class="timer-ring-bg" cx="72" cy="72" r="58"></circle>
+            <circle id="timer-ring-progress" class="timer-ring-fg" cx="72" cy="72" r="58"></circle>
+          </svg>
+          <div class="timer-center">
+            <div id="timer-digits">0:10</div>
+          </div>
+        </div>
+
+        <div class="step-info">
+          <span id="timer-phase-pill" class="phase-pill phase-prep">PRZYGOTOWANIE</span>
+          <h3 id="step-label">Przygotowanie</h3>
+          <p id="step-sublabel">Ustaw się wygodnie na macie</p>
+
+          <div class="transport">
+            <button id="btn-play" class="btn-primary" type="button">
+              <span class="icon">▶</span> Start
+            </button>
+            <button id="btn-prev" class="btn-sec" type="button" title="Poprzedni krok (←)">⏮ Poprzedni</button>
+            <button id="btn-next" class="btn-sec" type="button" title="Następny krok (→)">Następny ⏭</button>
+            <button id="btn-restart" class="btn-sec" type="button" title="Zacznij to ćwiczenie od nowa (R)">↺ Od nowa</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="coaching-grid">
+        <div class="coach-box">
+          <h4>Technika krok po kroku</h4>
+          <ul id="cues-list"></ul>
+        </div>
+        <div>
+          <div class="coach-box avoid-box">
+            <h4>✗ Najczęstszy błąd (czego unikać)</h4>
+            <p id="avoid-text"></p>
+          </div>
+          <div class="coach-box goal-box">
+            <h4>✓ Dlaczego to ćwiczenie działa</h4>
+            <p id="goal-text"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Prawa kolumna: Kolejka 7 ćwiczeń + Dziennik + Skróty -->
+    <aside class="sidebar">
+      <section class="card side-card">
+        <h3>Plan ćwiczeń (kliknij, aby przejść)</h3>
+        <div id="exercise-queue" class="queue-list"></div>
+      </section>
+
+      <section class="card side-card">
+        <div class="streak-row">
+          <h3 style="margin:0;">Regularność (7 dni)</h3>
+          <span id="streak-count" class="streak-badge">0 dni</span>
+        </div>
+        <div id="history-dots" class="history-dots"></div>
+      </section>
+
+      <section class="card side-card">
+        <h3>Skróty z maty</h3>
+        <p class="kbd-hint">
+          <kbd>Spacja</kbd> Start / Pauza &nbsp;•&nbsp;
+          <kbd>←</kbd><kbd>→</kbd> Krok &nbsp;•&nbsp;
+          <kbd>R</kbd> Restart &nbsp;•&nbsp;
+          <kbd>V</kbd> Animacja / Plansza ✓✗
+        </p>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Modal: Ustawienia dawkowania -->
+  <div id="settings-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="set-title">
+    <div class="modal">
+      <h3 id="set-title">Ustawienia planu Fazy 1</h3>
+      <div class="field">
+        <label for="set-pyramid">Piramida McGilla (liczba powtórzeń w 3 seriach)</label>
+        <select id="set-pyramid">
+          <option value="gentle">Łagodny start (3 – 2 – 1)</option>
+          <option value="standard">Standard Faza 1 (4 – 3 – 2)</option>
+          <option value="progress">Progresja (5 – 4 – 3)</option>
+          <option value="advanced">Gotowość do Fazy 2 (6 – 4 – 2)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="set-hold">Czas izometrii w McGill Big 3</label>
+        <select id="set-hold">
+          <option value="6">6 sekund (bardzo łagodnie)</option>
+          <option value="8">8 sekund (zalecane)</option>
+          <option value="10">10 sekund (pełny standard McGilla)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="set-decomp">Czas pozycji odciążającej 90/90</label>
+        <select id="set-decomp">
+          <option value="2">2 minuty (krótki rozruch)</option>
+          <option value="5">5 minut (zalecane)</option>
+          <option value="10">10 minut (głębokie odciążenie)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="set-sideplank">Wariant Deski bokiem</label>
+        <select id="set-sideplank">
+          <option value="knees">Na kolanach (zalecane w Fazie 1)</option>
+          <option value="full">Na wyprostowanych nogach (progresja)</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-sec" type="button" data-close-modal>Anuluj</button>
+        <button id="settings-save" class="btn-primary" type="button">Zapisz i zastosuj</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Zasada bezpieczeństwa ("Czuję ból") -->
+  <div id="pain-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pain-title">
+    <div class="modal">
+      <h3 id="pain-title">⚠️ Reguła bezpieczeństwa (światła drogowe)</h3>
+      <p style="margin:0;color:var(--text-muted);font-size:14px;">Timer został zatrzymany. Oceń swój objaw:</p>
+      <ul class="traffic-list">
+        <li>🟢 <strong>Zielone:</strong> czujesz pracę mięśni lub łagodne rozciąganie biodra/klatki → możesz wrócić do ćwiczenia.</li>
+        <li>🟡 <strong>Żółte:</strong> lekki dyskomfort w lędźwiach, który znika po rozluźnieniu → skróć czas napięcia (6 s) lub zmniejsz zakres ruchu.</li>
+        <li>🔴 <strong>Czerwone (STOP):</strong> ostry kłujący ból w dole pleców albo <strong>promieniowanie / mrowienie / drętwienie do pośladka lub nogi</strong> → pomiń to ćwiczenie i odpocznij w pozycji 90/90.</li>
+      </ul>
+      <div class="modal-actions">
+        <button class="btn-sec" type="button" data-close-modal>Wróć do ćwiczenia</button>
+        <button id="pain-skip" class="btn-primary" type="button">Pomiń to ćwiczenie →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Ukończenie sesji -->
+  <div id="complete-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="done-title">
+    <div class="modal">
+      <h3 id="done-title">🎉 Świetna robota! Sesja ukończona</h3>
+      <p style="margin:0;color:var(--text-muted);font-size:14px;">Jak czują się teraz Twoje plecy? Zapisz odczucie w dzienniku, aby śledzić postępy do Fazy 2:</p>
+      <div class="comfort-row">
+        <button class="comfort-btn" data-comfort="1" type="button"><span>😣</span>1/5</button>
+        <button class="comfort-btn" data-comfort="2" type="button"><span>😕</span>2/5</button>
+        <button class="comfort-btn" data-comfort="3" type="button"><span>😐</span>3/5</button>
+        <button class="comfort-btn" data-comfort="4" type="button"><span>🙂</span>4/5</button>
+        <button class="comfort-btn" data-comfort="5" type="button"><span>😌</span>5/5</button>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-sec" type="button" data-close-modal>Zamknij bez zapisu</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="animations.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
