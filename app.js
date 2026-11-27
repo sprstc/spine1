@@ -123,6 +123,7 @@ const DEFAULT_SETTINGS = {
   holdSec: 8, // 6 | 8 | 10
   decompressionMin: 5, // 2 | 5 | 10
   sidePlankMode: 'knees', // 'knees' | 'full'
+  voiceProfile: 'marek', // 'marek' | 'zofia'
   soundOn: true,
   voiceOn: true,
   darkTheme: false,
@@ -195,15 +196,24 @@ class SoundCoach {
 }
 
 /**
- * Lektor głosowy po polsku (Web Speech API pl-PL).
+ * Naturalny lektor głosowy (pre-generowane nagrania Neural TTS: pl-PL-MarekNeural / pl-PL-ZofiaNeural).
+ * Odtwarza przez współdzielony AudioContext (niezawodne na iOS Safari nawet po 20 min treningu),
+ * z bezpiecznym fallbackiem do pojedynczego elementu <audio> (tryb file://) oraz Web Speech API.
  */
 class VoiceCoach {
-  constructor() {
-    this.voice = null;
+  constructor(soundCoach) {
+    this.sound = soundCoach;
+    this.profile = 'marek';
+    this.bufferCache = new Map();
+    this.inflight = new Map();
+    this.currentSource = null;
+    this.sharedAudio = typeof Audio !== 'undefined' ? new Audio() : null;
+    this.fallbackVoice = null;
+
     if ('speechSynthesis' in window) {
       const load = () => {
         const voices = window.speechSynthesis.getVoices();
-        this.voice =
+        this.fallbackVoice =
           voices.find((v) => v.lang.toLowerCase() === 'pl-pl' && v.localService) ||
           voices.find((v) => v.lang.toLowerCase().startsWith('pl')) ||
           null;
@@ -213,22 +223,127 @@ class VoiceCoach {
     }
   }
 
-  speak(text, enabled) {
-    if (!enabled || !text || !('speechSynthesis' in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'pl-PL';
-      u.rate = 1.02;
-      u.pitch = 1.0;
-      if (this.voice) u.voice = this.voice;
-      window.speechSynthesis.speak(u);
-    } catch (_) {
-      // Ignore synthesis errors gracefully
+  setProfile(profile) {
+    this.profile = profile === 'zofia' ? 'zofia' : 'marek';
+  }
+
+  cueUrl(cueId) {
+    return `assets/audio/${this.profile}/${cueId}.mp3`;
+  }
+
+  unlock() {
+    this.sound.ensureCtx();
+    if (this.sharedAudio && typeof location !== 'undefined' && location.protocol === 'file:') {
+      try {
+        this.sharedAudio.muted = true;
+        this.sharedAudio.play().catch(() => {});
+        this.sharedAudio.pause();
+        this.sharedAudio.muted = false;
+      } catch (_) {}
+    }
+  }
+
+  async loadBuffer(cueId) {
+    if (!cueId || typeof fetch === 'undefined') return null;
+    if (typeof location !== 'undefined' && location.protocol === 'file:') return null;
+    const key = `${this.profile}:${cueId}`;
+    if (this.bufferCache.has(key)) return this.bufferCache.get(key);
+    if (this.inflight.has(key)) return this.inflight.get(key);
+
+    const p = (async () => {
+      try {
+        this.sound.ensureCtx();
+        if (!this.sound.ctx) return null;
+        const resp = await fetch(this.cueUrl(cueId));
+        if (!resp.ok) return null;
+        const arr = await resp.arrayBuffer();
+        const buf = await this.sound.ctx.decodeAudioData(arr);
+        this.bufferCache.set(key, buf);
+        return buf;
+      } catch (_) {
+        return null;
+      } finally {
+        this.inflight.delete(key);
+      }
+    })();
+
+    this.inflight.set(key, p);
+    return p;
+  }
+
+  preload(cueIds) {
+    if (!cueIds || !cueIds.length) return;
+    cueIds.forEach((id) => {
+      if (id) this.loadBuffer(id);
+    });
+  }
+
+  async speakCue(cueId, fallbackText, enabled) {
+    if (!enabled) return;
+    this.stop();
+
+    if (cueId) {
+      // 1. Preferowany tor: Web Audio API (0 opóźnienia, w pełni kompatybilny z iOS Safari po odblokowaniu)
+      const buf = await this.loadBuffer(cueId);
+      if (buf && this.sound.ctx) {
+        try {
+          if (this.sound.ctx.state === 'suspended') await this.sound.ctx.resume();
+          const src = this.sound.ctx.createBufferSource();
+          const gain = this.sound.ctx.createGain();
+          gain.gain.value = 1.05;
+          src.buffer = buf;
+          src.connect(gain);
+          gain.connect(this.sound.ctx.destination);
+          this.currentSource = src;
+          src.onended = () => {
+            if (this.currentSource === src) this.currentSource = null;
+          };
+          src.start(0);
+          return;
+        } catch (_) {
+          // Przejdź do fallbacku
+        }
+      }
+
+      // 2. Fallback dla trybu offline file:// — pojedynczy współdzielony element Audio
+      if (this.sharedAudio) {
+        try {
+          this.sharedAudio.src = this.cueUrl(cueId);
+          this.sharedAudio.currentTime = 0;
+          await this.sharedAudio.play();
+          return;
+        } catch (_) {
+          // Przejdź do Web Speech API
+        }
+      }
+    }
+
+    // 3. Ostateczny fallback: systemowy Web Speech API
+    if (fallbackText && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(fallbackText);
+        u.lang = 'pl-PL';
+        u.rate = 0.98;
+        if (this.fallbackVoice) u.voice = this.fallbackVoice;
+        window.speechSynthesis.speak(u);
+      } catch (_) {}
     }
   }
 
   stop() {
+    if (this.currentSource) {
+      try {
+        this.currentSource.stop();
+      } catch (_) {}
+      this.currentSource = null;
+    }
+    if (this.sharedAudio) {
+      try {
+        this.sharedAudio.pause();
+        this.sharedAudio.currentTime = 0;
+      } catch (_) {}
+    }
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -267,6 +382,7 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Połóż łydki na krześle, dłonie na dolnych żebrach',
         duration: 10,
         side: 'both',
+        cueId: 'prep_90_90',
         voice: 'Pozycja odciążająca dziewięćdziesiąt na dziewięćdziesiąt. Połóż łydki na krześle i rozluźnij plecy.',
       });
       pushStep({
@@ -276,7 +392,8 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: '4 s spokojny wdech nosem • 6 s długi wydech ustami',
         duration: decompSec,
         side: 'both',
-        voice: 'Start. Oddychaj spokojnie przeponą. Cztery sekundy wdech nosem, sześć sekund długi wydech.',
+        cueId: 'work_90_90',
+        voice: 'Start. Oddychaj spokojnie przeponą. Cztery sekundy wdech nosem, sześć sekund długi, swobodny wydech.',
       });
     } else if (id === 'cat_camel') {
       pushStep({
@@ -286,6 +403,7 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Klęk podparty — mały, płynny zakres ruchu',
         duration: 8,
         side: 'both',
+        cueId: 'prep_cat',
         voice: 'Przejdź do klęku podpartego. Delikatny koci grzbiet w małym, bezbólowym zakresie.',
       });
       pushStep({
@@ -295,7 +413,8 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Bez dociskania końców zakresu i bez przeprostu',
         duration: 64,
         side: 'both',
-        voice: 'Start. Płynnie w górę na wydechu i spokojny powrót do neutralu.',
+        cueId: 'work_cat',
+        voice: 'Start. Płynnie zaokrąglij plecy na wydechu i spokojnie wróć do neutralnej pozycji.',
       });
     } else if (id === 'mcgill_curl_up') {
       pushStep({
@@ -305,11 +424,13 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Jedna noga prosta, druga ugięta, dłonie płasko pod lędźwiami',
         duration: 10,
         side: 'left',
+        cueId: 'prep_curl',
         voice: 'Zmodyfikowane spięcie McGilla. Połóż się na plecach, jedna noga prosta, dłonie płasko pod lędźwiami.',
       });
       pyramid.forEach((reps, roundIdx) => {
         const legSide = roundIdx % 2 === 0 ? 'left' : 'right';
         const legTxt = legSide === 'left' ? 'lewa noga ugięta' : 'prawa noga ugięta';
+        const roundCue = ['curl_s1', 'curl_s2', 'curl_s3'][roundIdx] || 'up';
         for (let r = 1; r <= reps; r++) {
           pushStep({
             exerciseId: id,
@@ -318,6 +439,7 @@ function buildTimeline(settings, singleExerciseId = null) {
             sublabel: `Unieś głowę i łopatki 2–3 cm • ${legTxt}`,
             duration: holdSec,
             side: legSide,
+            cueId: r === 1 ? roundCue : 'up',
             voice: r === 1 ? `Seria ${roundIdx + 1}. Start, unieś głowę dwa centymetry.` : 'W górę.',
           });
           if (r < reps) {
@@ -328,6 +450,7 @@ function buildTimeline(settings, singleExerciseId = null) {
               sublabel: 'Opuść głowę na matę, spokojny oddech',
               duration: 4,
               side: legSide,
+              cueId: 'relax',
               voice: 'Rozluźnij.',
             });
           }
@@ -340,6 +463,7 @@ function buildTimeline(settings, singleExerciseId = null) {
             sublabel: 'Zamień nogę prostą z ugiętą',
             duration: 18,
             side: legSide === 'left' ? 'right' : 'left',
+            cueId: 'rest_curl',
             voice: 'Przerwa osiemnaście sekund. Zamień nogę prostą z ugiętą.',
           });
         }
@@ -354,6 +478,7 @@ function buildTimeline(settings, singleExerciseId = null) {
           : 'Przedramię pod barkiem, nogi wyprostowane',
         duration: 10,
         side: 'left',
+        cueId: 'prep_plank',
         voice: 'Deska bokiem, lewa strona. Łokieć dokładnie pod barkiem, kolana ugięte w tył.',
       });
       pyramid.forEach((reps, roundIdx) => {
@@ -367,6 +492,7 @@ function buildTimeline(settings, singleExerciseId = null) {
               sublabel: 'Biodra w górę i lekko w przód • jedna linia ciała',
               duration: holdSec,
               side,
+              cueId: r === 1 ? (side === 'left' ? 'plank_left' : 'plank_right') : 'up',
               voice: r === 1 ? `${sideTxt}, start. Biodra w górę.` : 'W górę.',
             });
             if (r < reps) {
@@ -377,6 +503,7 @@ function buildTimeline(settings, singleExerciseId = null) {
                 sublabel: 'Opuść biodra na matę',
                 duration: 4,
                 side,
+                cueId: 'drop',
                 voice: 'Opuść.',
               });
             }
@@ -389,6 +516,7 @@ function buildTimeline(settings, singleExerciseId = null) {
               sublabel: 'Obróć się na prawe przedramię',
               duration: 8,
               side: 'right',
+              cueId: 'switch_plank_right',
               voice: 'Zmiana na prawą stronę.',
             });
           } else if (roundIdx < pyramid.length - 1) {
@@ -399,7 +527,8 @@ function buildTimeline(settings, singleExerciseId = null) {
               sublabel: 'Odpocznij i ustaw się ponownie na lewym boku',
               duration: 18,
               side: 'left',
-              voice: 'Przerwa osiemnaście sekund. Następnie lewa strona.',
+              cueId: 'rest_plank',
+              voice: 'Przerwa osiemnaście sekund. Następnie wracamy na lewą stronę.',
             });
           }
         });
@@ -412,6 +541,7 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Klęk podparty — kręgosłup płasko, lekko napięty brzuch',
         duration: 10,
         side: 'left',
+        cueId: 'prep_bd',
         voice: 'Ptak pies. Przejdź do klęku podpartego. Plecy płasko, nie wyginaj lędźwi.',
       });
       pyramid.forEach((reps, roundIdx) => {
@@ -425,6 +555,7 @@ function buildTimeline(settings, singleExerciseId = null) {
               sublabel: 'Wypychaj piętę poziomo w tył, nie unoś nogi wysoko',
               duration: holdSec,
               side,
+              cueId: r === 1 ? (side === 'left' ? 'bd_left' : 'bd_right') : 'extend',
               voice: r === 1 ? `${cueTxt}. Start, pięta w tył.` : 'Wyciągnij.',
             });
             if (r < reps) {
@@ -435,6 +566,7 @@ function buildTimeline(settings, singleExerciseId = null) {
                 sublabel: 'Utrzymuj płaskie plecy',
                 duration: 4,
                 side,
+                cueId: 'ret',
                 voice: 'Wróć.',
               });
             }
@@ -447,7 +579,8 @@ function buildTimeline(settings, singleExerciseId = null) {
               sublabel: 'Ustabilizuj brzuch przed kolejną stroną',
               duration: 6,
               side: 'right',
-              voice: 'Zmiana strony. Lewa ręka i prawa noga.',
+              cueId: 'switch_bd_right',
+              voice: 'Zmiana przekątnej. Lewa ręka i prawa noga.',
             });
           } else if (roundIdx < pyramid.length - 1) {
             pushStep({
@@ -457,7 +590,8 @@ function buildTimeline(settings, singleExerciseId = null) {
               sublabel: 'Rozluźnij nadgarstki i odpocznij',
               duration: 18,
               side: 'left',
-              voice: 'Przerwa osiemnaście sekund.',
+              cueId: 'rest_18',
+              voice: 'Przerwa osiemnaście sekund. Rozluźnij nadgarstki.',
             });
           }
         });
@@ -470,7 +604,8 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Leżenie na prawym boku, górne kolano dociśnięte do wałka',
         duration: 10,
         side: 'left',
-        voice: 'Otwieranie odcinka piersiowego. Połóż się na boku i zablokuj górne kolano na wałku lub poduszce.',
+        cueId: 'prep_ob',
+        voice: 'Otwieranie odcinka piersiowego. Połóż się na boku i zablokuj górne kolano na wałku.',
       });
       pushStep({
         exerciseId: id,
@@ -479,7 +614,8 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Otwieraj klatkę na wydechu — kolano ani drgnie!',
         duration: 54,
         side: 'left',
-        voice: 'Start. Sześć spokojnych otwarć klatki piersiowej. Kolano dociskaj do wałka.',
+        cueId: 'work_ob_left',
+        voice: 'Start. Sześć spokojnych otwarć klatki piersiowej. Kolano cały czas dociskaj do wałka.',
       });
       pushStep({
         exerciseId: id,
@@ -488,7 +624,8 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Przełóż wałek i ułóż się na drugim boku',
         duration: 10,
         side: 'right',
-        voice: 'Zmiana na drugi bok. Ponownie oprzyj górne kolano na wałku.',
+        cueId: 'switch_ob_right',
+        voice: 'Zmiana na drugi bok. Ponownie zablokuj górne kolano na wałku.',
       });
       pushStep({
         exerciseId: id,
@@ -497,7 +634,8 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Otwieraj klatkę na wydechu, lędźwia zablokowane',
         duration: 54,
         side: 'right',
-        voice: 'Start. Prawa strona, spokojny oddech.',
+        cueId: 'work_ob_right',
+        voice: 'Start. Prawa strona, spokojny oddech przy otwarciu klatki.',
       });
     } else if (id === 'hip_flexor') {
       pushStep({
@@ -507,7 +645,8 @@ function buildTimeline(settings, singleExerciseId = null) {
         sublabel: 'Klęk na lewym kolanie (na ręczniku), tułów idealnie pionowo',
         duration: 10,
         side: 'left',
-        voice: 'Rozciąganie zginaczy bioder. Uklęknij na lewym kolanie. Tułów pionowo.',
+        cueId: 'prep_hf',
+        voice: 'Rozciąganie zginaczy bioder. Uklęknij na lewym kolanie. Tułów idealnie pionowo.',
       });
       for (let round = 1; round <= 2; round++) {
         pushStep({
@@ -517,6 +656,7 @@ function buildTimeline(settings, singleExerciseId = null) {
           sublabel: 'Napnij lewy pośladek i przesuń miednicę 2–4 cm w przód',
           duration: 30,
           side: 'left',
+          cueId: round === 1 ? 'hf_left_1' : 'hf_left_2',
           voice: `Seria ${round}, lewe biodro. Napnij pośladek, plecy prosto, lekko w przód.`,
         });
         pushStep({
@@ -526,6 +666,7 @@ function buildTimeline(settings, singleExerciseId = null) {
           sublabel: 'Ustaw pionową oś: ucho–bark–biodro–kolano',
           duration: 8,
           side: 'right',
+          cueId: 'switch_hf_right',
           voice: 'Zmiana nogi. Uklęknij na prawym kolanie.',
         });
         pushStep({
@@ -535,7 +676,8 @@ function buildTimeline(settings, singleExerciseId = null) {
           sublabel: 'Napnij prawy pośladek, bez przeprostu w lędźwiach',
           duration: 30,
           side: 'right',
-          voice: 'Start, prawe biodro. Pośladek napięty, spokojny oddech.',
+          cueId: 'hf_right',
+          voice: 'Start, prawe biodro. Pośladek napięty, bez wyginania lędźwi.',
         });
         if (round === 1) {
           pushStep({
@@ -545,7 +687,8 @@ function buildTimeline(settings, singleExerciseId = null) {
             sublabel: 'Wracamy na lewe kolano',
             duration: 8,
             side: 'left',
-            voice: 'Druga seria, zmiana na lewe kolano.',
+            cueId: 'switch_hf_left',
+            voice: 'Druga seria. Zmiana na lewe kolano.',
           });
         }
       }
@@ -573,7 +716,8 @@ class RehabApp {
     this.settings = this.loadSettings();
     this.history = this.loadHistory();
     this.sound = new SoundCoach();
-    this.voice = new VoiceCoach();
+    this.voice = new VoiceCoach(this.sound);
+    this.voice.setProfile(this.settings.voiceProfile);
     this.wakeLock = null;
 
     this.singleExerciseId = null;
@@ -664,6 +808,7 @@ class RehabApp {
       selHold: $('set-hold'),
       selDecomp: $('set-decomp'),
       selSidePlank: $('set-sideplank'),
+      selVoice: $('set-voice'),
     };
   }
 
@@ -673,7 +818,8 @@ class RehabApp {
     this.dom.btnSound.classList.toggle('is-off', !this.settings.soundOn);
     this.dom.btnSound.textContent = this.settings.soundOn ? '🔔 Dźwięk' : '🔇 Cisza';
     this.dom.btnVoice.classList.toggle('is-off', !this.settings.voiceOn);
-    this.dom.btnVoice.textContent = this.settings.voiceOn ? '🗣️ Lektor PL' : '🗣️ Lektor WYŁ.';
+    const vName = this.settings.voiceProfile === 'zofia' ? 'Zofia' : 'Marek';
+    this.dom.btnVoice.textContent = this.settings.voiceOn ? `🗣️ ${vName} (Neural)` : '🗣️ Lektor WYŁ.';
   }
 
   async requestWakeLock() {
@@ -725,15 +871,25 @@ class RehabApp {
 
   play() {
     if (this.running) return;
-    this.sound.ensureCtx();
+    this.voice.unlock();
     this.running = true;
     this.lastTickTs = performance.now();
     this.requestWakeLock();
+    this.preloadUpcomingCues();
 
     if (this.stepElapsed < 0.2) {
       this.announceStep(this.currentStep);
     }
     this.updatePlayButton();
+  }
+
+  preloadUpcomingCues() {
+    const ids = [];
+    for (let i = this.stepIdx; i < Math.min(this.steps.length, this.stepIdx + 6); i++) {
+      if (this.steps[i].cueId) ids.push(this.steps[i].cueId);
+    }
+    ids.push('complete');
+    this.voice.preload(ids);
   }
 
   pause(silent = false) {
@@ -758,9 +914,10 @@ class RehabApp {
       else if (step.phase === 'rest') this.sound.restStart();
       else if (step.phase === 'switch') this.sound.switchSide();
     }
-    if (step.voice) {
-      this.voice.speak(step.voice, this.settings.voiceOn);
+    if (step.cueId || step.voice) {
+      this.voice.speakCue(step.cueId, step.voice, this.settings.voiceOn);
     }
+    this.preloadUpcomingCues();
   }
 
   goToStep(newIdx, autoAnnounce = true) {
@@ -802,7 +959,11 @@ class RehabApp {
   finishWorkout() {
     this.pause(true);
     if (this.settings.soundOn) this.sound.complete();
-    this.voice.speak('Świetna robota! Zakończyłeś sesję Fazy Pierwszej. Odpocznij chwilę.', this.settings.voiceOn);
+    this.voice.speakCue(
+      'complete',
+      'Świetna robota! Zakończyłeś dzisiejszą sesję Fazy Pierwszej. Odpocznij chwilę i zapisz, jak czują się plecy.',
+      this.settings.voiceOn,
+    );
     this.dom.completeModal.classList.add('open');
   }
 
@@ -1057,6 +1218,7 @@ class RehabApp {
       this.dom.selHold.value = String(this.settings.holdSec);
       this.dom.selDecomp.value = String(this.settings.decompressionMin);
       this.dom.selSidePlank.value = this.settings.sidePlankMode;
+      this.dom.selVoice.value = this.settings.voiceProfile || 'marek';
       this.dom.settingsModal.classList.add('open');
     });
 
@@ -1065,7 +1227,10 @@ class RehabApp {
       this.settings.holdSec = Number(this.dom.selHold.value);
       this.settings.decompressionMin = Number(this.dom.selDecomp.value);
       this.settings.sidePlankMode = this.dom.selSidePlank.value;
+      this.settings.voiceProfile = this.dom.selVoice.value;
+      this.voice.setProfile(this.settings.voiceProfile);
       this.saveSettings();
+      this.applyTheme();
       this.dom.settingsModal.classList.remove('open');
       this.rebuildWorkout(this.singleExerciseId, false);
     });
